@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/ethpandaops/dugtrio/pool"
 	"github.com/ethpandaops/dugtrio/utils"
+	"github.com/sirupsen/logrus"
 )
 
 type proxyCallContext struct {
@@ -84,8 +86,8 @@ func (proxy *BeaconProxy) processProxyCall(w http.ResponseWriter, r *http.Reques
 	}
 
 	proxyIPChain := []string{}
-	if forwaredFor := r.Header.Get("X-Forwarded-For"); forwaredFor != "" {
-		proxyIPChain = strings.Split(forwaredFor, ", ")
+	if forwardedFor := r.Header.Get("X-Forwarded-For"); forwardedFor != "" {
+		proxyIPChain = strings.Split(forwardedFor, ", ")
 	}
 
 	proxyIPChain = append(proxyIPChain, r.RemoteAddr)
@@ -97,7 +99,7 @@ func (proxy *BeaconProxy) processProxyCall(w http.ResponseWriter, r *http.Reques
 		queryArgs = fmt.Sprintf("?%s", r.URL.RawQuery)
 	}
 
-	proxyURL, err := url.Parse(fmt.Sprintf("%s%s%s", endpointConfig.URL, r.URL.EscapedPath(), queryArgs))
+	proxyURL, err := url.Parse(fmt.Sprintf("%s%s%s", strings.TrimRight(endpointConfig.URL, "/"), r.URL.EscapedPath(), queryArgs))
 	if err != nil {
 		return fmt.Errorf("error parsing proxy url: %w", err)
 	}
@@ -183,9 +185,147 @@ func (proxy *BeaconProxy) processProxyCall(w http.ResponseWriter, r *http.Reques
 		respLen = rspLen
 	}
 
-	proxy.logger.Debugf("proxied %v %v call (ip: %v, status: %v, length: %v, endpoint: %v)", r.Method, r.URL.EscapedPath(), session.GetIPAddr(), resp.StatusCode, respLen, endpoint.GetName())
+	proxy.logger.Debugf("proxied %v %v call (ip: %v, status: %v, length: %v, endpoint: %v)",
+		utils.SanitizeLogParam(r.Method), utils.SanitizeLogParam(r.URL.EscapedPath()), utils.SanitizeLogParam(session.GetIPAddr()), resp.StatusCode, respLen, endpoint.GetName())
 
 	return nil
+}
+
+// doUpstreamRequest builds and dispatches an HTTP request to endpoint using the
+// provided context. The body []byte is re-readable across retries, unlike
+// r.Body which is consumed on first read. Used by primary-fallback routing.
+func (proxy *BeaconProxy) doUpstreamRequest(ctx context.Context, r *http.Request, body []byte, endpoint *pool.Client) (*http.Response, error) {
+	endpointConfig := endpoint.GetEndpointConfig()
+
+	hh := http.Header{}
+
+	for _, hk := range passthruRequestHeaderKeys {
+		if hv, ok := r.Header[hk]; ok {
+			hh[hk] = hv
+		}
+	}
+
+	for hk, hv := range endpointConfig.Headers {
+		hh.Add(hk, hv)
+	}
+
+	proxyIPChain := []string{}
+	if forwardedFor := r.Header.Get("X-Forwarded-For"); forwardedFor != "" {
+		proxyIPChain = strings.Split(forwardedFor, ", ")
+	}
+
+	proxyIPChain = append(proxyIPChain, r.RemoteAddr)
+	hh.Set("X-Forwarded-For", strings.Join(proxyIPChain, ", "))
+
+	queryArgs := ""
+	if r.URL.RawQuery != "" {
+		queryArgs = fmt.Sprintf("?%s", r.URL.RawQuery)
+	}
+
+	proxyURL, err := url.Parse(fmt.Sprintf("%s%s%s", strings.TrimRight(endpointConfig.URL, "/"), r.URL.EscapedPath(), queryArgs))
+	if err != nil {
+		return nil, fmt.Errorf("error parsing proxy url: %w", err)
+	}
+
+	var bodyReader io.ReadCloser
+	if len(body) > 0 {
+		bodyReader = io.NopCloser(bytes.NewReader(body))
+	}
+
+	req := &http.Request{
+		Method:        r.Method,
+		URL:           proxyURL,
+		Header:        hh,
+		Body:          bodyReader,
+		ContentLength: int64(len(body)),
+		Close:         r.Close,
+	}
+	req = req.WithContext(ctx)
+
+	start := time.Now()
+	client := &http.Client{Timeout: 0}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("proxy request error: %w", err)
+	}
+
+	if proxy.proxyMetrics != nil {
+		proxy.proxyMetrics.AddCall(endpoint.GetName(), fmt.Sprintf("%s%s", r.Method, r.URL.EscapedPath()), time.Since(start), resp.StatusCode)
+	}
+
+	return resp, nil
+}
+
+// writeProxyResponse streams upstream response headers and body to w.
+// Used by primary-fallback routing after a successful upstream attempt.
+func (proxy *BeaconProxy) writeProxyResponse(w http.ResponseWriter, r *http.Request, session *Session, resp *http.Response, endpoint *pool.Client, callCtx *proxyCallContext) (int64, error) {
+	defer resp.Body.Close()
+
+	if callCtx.cancelled {
+		proxy.logger.WithFields(logrus.Fields{
+			"endpoint": endpoint.GetName(),
+			"method":   utils.SanitizeLogParam(r.Method),
+			"url":      utils.SanitizeLogParam(utils.GetRedactedURL(r.URL.String())),
+		}).Warn("call context already cancelled before response streaming")
+
+		return 0, fmt.Errorf("proxy context cancelled before streaming")
+	}
+
+	callCtx.streamReader = resp.Body
+
+	respContentType := resp.Header.Get("Content-Type")
+	isEventStream := respContentType == "text/event-stream" || strings.HasPrefix(r.URL.EscapedPath(), "/eth/v1/events")
+
+	respH := w.Header()
+
+	for _, hk := range passthruResponseHeaderKeys {
+		if hv, ok := resp.Header[hk]; ok {
+			respH[hk] = hv
+		}
+	}
+
+	respH.Set("X-Dugtrio-Version", fmt.Sprintf("dugtrio/%v", utils.GetVersion()))
+	respH.Set("X-Dugtrio-Session-Ip", session.GetIPAddr())
+	respH.Set("X-Dugtrio-Session-Tokens", fmt.Sprintf("%.2f", session.getCallLimitTokens()))
+	respH.Set("X-Dugtrio-Endpoint-Name", endpoint.GetName())
+	respH.Set("X-Dugtrio-Endpoint-Type", endpoint.GetClientType().String())
+	respH.Set("X-Dugtrio-Endpoint-Version", endpoint.GetVersion())
+
+	if isEventStream {
+		respH.Set("X-Accel-Buffering", "no")
+	}
+
+	w.WriteHeader(resp.StatusCode)
+
+	var respLen int64
+
+	if isEventStream {
+		callCtx.updateChan <- proxy.config.CallTimeout
+
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+
+		rspLen, err := proxy.processEventStreamResponse(callCtx, w, resp.Body, session)
+		if err != nil {
+			proxy.logger.Warnf("proxy event stream error: %v", err)
+		}
+
+		respLen = rspLen
+	} else {
+		rspLen, err := io.Copy(w, resp.Body)
+		if err != nil {
+			return respLen, fmt.Errorf("proxy response stream error: %w", err)
+		}
+
+		respLen = rspLen
+	}
+
+	proxy.logger.Debugf("proxied %v %v call (ip: %v, status: %v, length: %v, endpoint: %v)",
+		utils.SanitizeLogParam(r.Method), utils.SanitizeLogParam(r.URL.EscapedPath()), utils.SanitizeLogParam(session.GetIPAddr()), resp.StatusCode, respLen, endpoint.GetName())
+
+	return respLen, nil
 }
 
 func (proxy *BeaconProxy) processEventStreamResponse(callContext *proxyCallContext, w http.ResponseWriter, r io.ReadCloser, session *Session) (int64, error) {

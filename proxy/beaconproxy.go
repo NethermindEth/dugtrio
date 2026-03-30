@@ -1,7 +1,9 @@
 package proxy
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -51,6 +53,30 @@ var passthruResponseHeaderKeys = [...]string{
 	"Location",
 	"Server",
 	"Vary",
+}
+
+// responseWriterTracker wraps http.ResponseWriter to record whether any
+// response has been committed. Used by primary-fallback to send a 503 if all
+// upstream attempts fail before any headers are written to the client.
+type responseWriterTracker struct {
+	http.ResponseWriter
+	wrote bool
+}
+
+func (rw *responseWriterTracker) WriteHeader(status int) {
+	rw.wrote = true
+	rw.ResponseWriter.WriteHeader(status)
+}
+
+func (rw *responseWriterTracker) Write(b []byte) (int, error) {
+	rw.wrote = true
+	return rw.ResponseWriter.Write(b)
+}
+
+func (rw *responseWriterTracker) Flush() {
+	if f, ok := rw.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
 }
 
 type BeaconProxy struct {
@@ -177,6 +203,11 @@ func (proxy *BeaconProxy) processCall(w http.ResponseWriter, r *http.Request, cl
 		return
 	}
 
+	if proxy.pool.GetSchedulerMode() == pool.PrimaryFallbackScheduler {
+		proxy.processPrimaryFallbackCall(w, r, session, clientType)
+		return
+	}
+
 	endpoint, err := proxy.getEndpointForCall(r, session, clientType)
 	if err != nil {
 		w.Header().Set("Content-Type", "text/html")
@@ -211,7 +242,7 @@ func (proxy *BeaconProxy) processCall(w http.ResponseWriter, r *http.Request, cl
 
 		proxy.logger.WithFields(logrus.Fields{
 			"endpoint": endpoint.GetName(),
-			"method":   r.Method,
+			"method":   utils.SanitizeLogParam(r.Method),
 			"url":      utils.GetRedactedURL(r.URL.String()),
 		}).Warnf("proxy error %v", err)
 
@@ -219,6 +250,140 @@ func (proxy *BeaconProxy) processCall(w http.ResponseWriter, r *http.Request, cl
 		if err != nil {
 			proxy.logger.Warnf("error writing internal server error response: %v", err)
 		}
+	}
+}
+
+// processPrimaryFallbackCall implements primary-fallback routing: endpoints are
+// tried in declaration order, falling back to the next on connection errors or
+// non-2xx responses, until one succeeds or all are exhausted.
+func (proxy *BeaconProxy) processPrimaryFallbackCall(w http.ResponseWriter, r *http.Request, session *Session, clientType pool.ClientType) {
+	rw := &responseWriterTracker{ResponseWriter: w}
+
+	var body []byte
+
+	if r.Body != nil {
+		var err error
+
+		body, err = io.ReadAll(r.Body)
+		if err != nil {
+			rw.Header().Set("Content-Type", "text/plain")
+			rw.WriteHeader(http.StatusInternalServerError)
+			proxy.logger.Warnf("error reading request body: %v", err)
+
+			return
+		}
+	}
+
+	// Total budget covers the full retry chain: one callTimeout per endpoint so
+	// a hanging primary does not consume fallback time.
+	totalTimeout := proxy.config.CallTimeout * time.Duration(len(proxy.pool.GetAllEndpoints())+1)
+	callCtx := proxy.newProxyCallContext(r.Context(), totalTimeout)
+	contextID := session.addActiveContext(callCtx.cancelFn)
+
+	defer func() {
+		callCtx.cancelFn()
+		session.removeActiveContext(contextID)
+	}()
+
+	// Guard: if all attempts time out or fail before any headers are written,
+	// send an explicit 503 so the client never receives an empty 200.
+	defer func() {
+		if !rw.wrote {
+			proxy.logger.WithFields(logrus.Fields{
+				"method": utils.SanitizeLogParam(r.Method),
+				"url":    utils.SanitizeLogParam(utils.GetRedactedURL(r.URL.String())),
+			}).Warn("no upstream succeeded — sending 503")
+			rw.ResponseWriter.Header().Set("Content-Type", "text/plain")
+			rw.ResponseWriter.WriteHeader(http.StatusServiceUnavailable)
+
+			if _, wErr := rw.ResponseWriter.Write([]byte("upstream timeout")); wErr != nil {
+				proxy.logger.Warnf("error writing upstream timeout response: %v", wErr)
+			}
+		}
+	}()
+
+	var tried []string
+
+	for {
+		endpoint := proxy.pool.GetReadyEndpointExcluding(clientType, tried)
+		if endpoint == nil {
+			rw.Header().Set("Content-Type", "text/plain")
+			rw.WriteHeader(http.StatusServiceUnavailable)
+
+			if _, err := rw.Write([]byte("no upstream available")); err != nil {
+				proxy.logger.Warnf("error writing no upstream response: %v", err)
+			}
+
+			return
+		}
+
+		tried = append(tried, endpoint.GetName())
+
+		// Each attempt gets its own timeout so a slow/hanging primary does not
+		// consume the fallback's time budget.
+		attemptCtx, attemptCancel := context.WithTimeout(r.Context(), proxy.config.CallTimeout)
+
+		resp, err := proxy.doUpstreamRequest(attemptCtx, r, body, endpoint)
+		if err != nil {
+			attemptCancel()
+
+			proxy.logger.WithFields(logrus.Fields{
+				"endpoint": endpoint.GetName(),
+				"method":   utils.SanitizeLogParam(r.Method),
+				"url":      utils.SanitizeLogParam(utils.GetRedactedURL(r.URL.String())),
+			}).Warnf("upstream request failed, trying next: %v", err)
+
+			continue
+		}
+
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			resp.Body.Close()
+			attemptCancel()
+
+			proxy.logger.WithFields(logrus.Fields{
+				"endpoint": endpoint.GetName(),
+				"method":   utils.SanitizeLogParam(r.Method),
+				"url":      utils.SanitizeLogParam(utils.GetRedactedURL(r.URL.String())),
+				"status":   resp.StatusCode,
+			}).Warnf("upstream returned non-2xx, trying next")
+
+			continue
+		}
+
+		// Peek at the first byte to detect truly empty bodies (e.g. beacon
+		// mid-restart returning chunked 200 with no data).
+		peek := make([]byte, 1)
+		n, peekErr := resp.Body.Read(peek)
+
+		if n == 0 {
+			resp.Body.Close()
+			attemptCancel()
+
+			proxy.logger.WithFields(logrus.Fields{
+				"endpoint":       endpoint.GetName(),
+				"method":         utils.SanitizeLogParam(r.Method),
+				"url":            utils.SanitizeLogParam(utils.GetRedactedURL(r.URL.String())),
+				"content_length": resp.ContentLength,
+				"peek_error":     peekErr,
+			}).Warnf("upstream returned empty body on 2xx, trying next")
+
+			continue
+		}
+
+		// Reconstruct the body stream with the peeked byte prepended.
+		resp.Body = io.NopCloser(io.MultiReader(strings.NewReader(string(peek[:n])), resp.Body))
+
+		session.requests.Add(1)
+
+		if _, err = proxy.writeProxyResponse(rw, r, session, resp, endpoint, callCtx); err != nil {
+			proxy.logger.WithFields(logrus.Fields{
+				"endpoint": endpoint.GetName(),
+			}).Warnf("proxy stream error: %v", err)
+		}
+
+		attemptCancel()
+
+		return
 	}
 }
 
