@@ -355,6 +355,7 @@ func (proxy *BeaconProxy) processCall(w http.ResponseWriter, r *http.Request, cl
 		}
 
 		session.requests.Add(1)
+
 		callStatus = "success"
 
 		if _, err = proxy.writeProxyResponse(rw, r, session, resp, endpoint, callCtx); err != nil {

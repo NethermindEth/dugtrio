@@ -20,12 +20,13 @@ func TestTokenRouter_InvalidToken_Returns401(t *testing.T) {
 	called := false
 	backend := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
+
 		w.WriteHeader(http.StatusOK)
 	})
 
 	tr := NewTokenRouter(backend, testClients())
 
-	req := httptest.NewRequest("GET", "/wrongtoken/eth/v1/node/version", nil)
+	req := httptest.NewRequest("GET", "/wrongtoken/eth/v1/node/version", http.NoBody)
 	rec := httptest.NewRecorder()
 	tr.ServeHTTP(rec, req)
 
@@ -39,7 +40,7 @@ func TestTokenRouter_MissingToken_Returns401(t *testing.T) {
 	})
 	tr := NewTokenRouter(backend, testClients())
 
-	req := httptest.NewRequest("GET", "/eth/v1/node/version", nil)
+	req := httptest.NewRequest("GET", "/eth/v1/node/version", http.NoBody)
 	rec := httptest.NewRecorder()
 	tr.ServeHTTP(rec, req)
 
@@ -51,11 +52,12 @@ func TestTokenRouter_ValidToken_StripsPrefix(t *testing.T) {
 
 	backend := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		capturedPath = r.URL.Path
+
 		w.WriteHeader(http.StatusOK)
 	})
 	tr := NewTokenRouter(backend, testClients())
 
-	req := httptest.NewRequest("GET", "/mytoken123/eth/v1/node/version", nil)
+	req := httptest.NewRequest("GET", "/mytoken123/eth/v1/node/version", http.NoBody)
 	rec := httptest.NewRecorder()
 	tr.ServeHTTP(rec, req)
 
@@ -68,11 +70,12 @@ func TestTokenRouter_ValidToken_SetsBillingCodeOnContext(t *testing.T) {
 
 	backend := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		capturedCode = getBillingCode(r.Context())
+
 		w.WriteHeader(http.StatusOK)
 	})
 	tr := NewTokenRouter(backend, testClients())
 
-	req := httptest.NewRequest("GET", "/mytoken123/eth/v1/node/version", nil)
+	req := httptest.NewRequest("GET", "/mytoken123/eth/v1/node/version", http.NoBody)
 	rec := httptest.NewRecorder()
 	tr.ServeHTTP(rec, req)
 
@@ -86,12 +89,13 @@ func TestTokenRouter_FallbackCalledForUnknownToken(t *testing.T) {
 	fallbackCalled := false
 	fallback := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fallbackCalled = true
+
 		w.WriteHeader(http.StatusOK)
 	})
 
 	tr := NewTokenRouter(backend, testClients()).WithFallback(fallback)
 
-	req := httptest.NewRequest("GET", "/static/css/bootstrap.min.css", nil)
+	req := httptest.NewRequest("GET", "/static/css/bootstrap.min.css", http.NoBody)
 	rec := httptest.NewRecorder()
 	tr.ServeHTTP(rec, req)
 
