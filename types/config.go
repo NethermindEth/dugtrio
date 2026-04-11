@@ -46,15 +46,15 @@ type PoolConfig struct {
 }
 
 type ProxyConfig struct {
-	ProxyCount      int           `yaml:"proxyCount" envconfig:"PROXY_PROXY_COUNT"`
-	CallTimeout     time.Duration `yaml:"callTimeout" envconfig:"PROXY_CALL_TIMEOUT"`
-	SessionTimeout  time.Duration `yaml:"sessionTimeout" envconfig:"PROXY_SESSION_TIMEOUT"`
-	CallRateLimit   uint64        `yaml:"callRateLimit" envconfig:"PROXY_CALL_RATE_LIMIT"`
-	CallRateBurst   int           `yaml:"callRateBurst" envconfig:"PROXY_CALL_RATE_BURST"`
-	BlockedPathsStr string        `envconfig:"PROXY_BLOCKED_PATHS"`
-	BlockedPaths    []string      `yaml:"blockedPaths"`
-	Auth            *AuthConfig   `yaml:"auth"`
-	RequireTokens   bool          `yaml:"require_tokens" envconfig:"PROXY_REQUIRE_TOKENS"`
+	ProxyCount      int             `yaml:"proxyCount" envconfig:"PROXY_PROXY_COUNT"`
+	CallTimeout     time.Duration   `yaml:"callTimeout" envconfig:"PROXY_CALL_TIMEOUT"`
+	SessionTimeout  time.Duration   `yaml:"sessionTimeout" envconfig:"PROXY_SESSION_TIMEOUT"`
+	CallRateLimit   uint64          `yaml:"callRateLimit" envconfig:"PROXY_CALL_RATE_LIMIT"`
+	CallRateBurst   int             `yaml:"callRateBurst" envconfig:"PROXY_CALL_RATE_BURST"`
+	BlockedPathsStr string          `envconfig:"PROXY_BLOCKED_PATHS"`
+	BlockedPaths    []string        `yaml:"blockedPaths"`
+	Auth            *AuthConfig     `yaml:"auth"`
+	RequireTokens   bool            `yaml:"require_tokens" envconfig:"PROXY_REQUIRE_TOKENS"`
 	Clients         []*ClientConfig `yaml:"clients"`
 
 	// RebalanceInterval is how often to check for session imbalances (0 = disabled)
