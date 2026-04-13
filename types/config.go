@@ -54,7 +54,7 @@ type ProxyConfig struct {
 	BlockedPathsStr string          `envconfig:"PROXY_BLOCKED_PATHS"`
 	BlockedPaths    []string        `yaml:"blockedPaths"`
 	Auth            *AuthConfig     `yaml:"auth"`
-	RequireTokens   bool            `yaml:"require_tokens" envconfig:"PROXY_REQUIRE_TOKENS"`
+	RequireAPIKeys  bool            `yaml:"require_api_keys" envconfig:"PROXY_REQUIRE_API_KEYS"`
 	Clients         []*ClientConfig `yaml:"clients"`
 
 	// RebalanceInterval is how often to check for session imbalances (0 = disabled)
@@ -81,7 +81,7 @@ type AuthConfig struct {
 }
 
 type ClientConfig struct {
-	Token       string `yaml:"token"`
+	APIKey      string `yaml:"api_key"`
 	Name        string `yaml:"name"`
 	BillingCode string `yaml:"billing_code"`
 }

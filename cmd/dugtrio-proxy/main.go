@@ -76,19 +76,19 @@ func startDugtrio(config *types.Config) {
 		logrus.Fatalf("error initializing beacon proxy: %v", err)
 	}
 
-	requireTokens := config.Proxy != nil && config.Proxy.RequireTokens
+	requireAPIKeys := config.Proxy != nil && config.Proxy.RequireAPIKeys
 
 	// standardized beacon node endpoints
-	router.PathPrefix("/eth/").Handler(requireTokensGuard(requireTokens, beaconProxy))
+	router.PathPrefix("/eth/").Handler(requireAPIKeysGuard(requireAPIKeys, beaconProxy))
 
 	// client specific endpoints
-	router.PathPrefix("/caplin/").Handler(requireTokensGuard(requireTokens, beaconProxy.NewClientSpecificProxy(pool.CaplinClient)))
-	router.PathPrefix("/grandine/").Handler(requireTokensGuard(requireTokens, beaconProxy.NewClientSpecificProxy(pool.GrandineClient)))
-	router.PathPrefix("/lighthouse/").Handler(requireTokensGuard(requireTokens, beaconProxy.NewClientSpecificProxy(pool.LighthouseClient)))
-	router.PathPrefix("/lodestar/").Handler(requireTokensGuard(requireTokens, beaconProxy.NewClientSpecificProxy(pool.LodestarClient)))
-	router.PathPrefix("/nimbus/").Handler(requireTokensGuard(requireTokens, beaconProxy.NewClientSpecificProxy(pool.NimbusClient)))
-	router.PathPrefix("/prysm/").Handler(requireTokensGuard(requireTokens, beaconProxy.NewClientSpecificProxy(pool.PrysmClient)))
-	router.PathPrefix("/teku/").Handler(requireTokensGuard(requireTokens, beaconProxy.NewClientSpecificProxy(pool.TekuClient)))
+	router.PathPrefix("/caplin/").Handler(requireAPIKeysGuard(requireAPIKeys, beaconProxy.NewClientSpecificProxy(pool.CaplinClient)))
+	router.PathPrefix("/grandine/").Handler(requireAPIKeysGuard(requireAPIKeys, beaconProxy.NewClientSpecificProxy(pool.GrandineClient)))
+	router.PathPrefix("/lighthouse/").Handler(requireAPIKeysGuard(requireAPIKeys, beaconProxy.NewClientSpecificProxy(pool.LighthouseClient)))
+	router.PathPrefix("/lodestar/").Handler(requireAPIKeysGuard(requireAPIKeys, beaconProxy.NewClientSpecificProxy(pool.LodestarClient)))
+	router.PathPrefix("/nimbus/").Handler(requireAPIKeysGuard(requireAPIKeys, beaconProxy.NewClientSpecificProxy(pool.NimbusClient)))
+	router.PathPrefix("/prysm/").Handler(requireAPIKeysGuard(requireAPIKeys, beaconProxy.NewClientSpecificProxy(pool.PrysmClient)))
+	router.PathPrefix("/teku/").Handler(requireAPIKeysGuard(requireAPIKeys, beaconProxy.NewClientSpecificProxy(pool.TekuClient)))
 
 	/* liveness endpoint - always 200 while the process is running */
 	router.HandleFunc("/livez", beaconProxy.ServeLivezHTTP).Methods("GET")
@@ -104,11 +104,11 @@ func startDugtrio(config *types.Config) {
 	hasClients := config.Proxy != nil && len(config.Proxy.Clients) > 0
 
 	if hasClients {
-		/* Token router: registered after specific prefixes so they take priority.
+		/* API key router: registered after specific prefixes so they take priority.
 		   When the frontend is also active, exact page routes are registered first,
-		   then the token router catches everything else and falls back to the static
+		   then the API key router catches everything else and falls back to the static
 		   file handler so /static/, /webfonts/, favicon etc. still resolve. */
-		tokenRouter := proxy.NewTokenRouter(beaconProxy, config.Proxy.Clients)
+		tokenRouter := proxy.NewAPIKeyRouter(beaconProxy, config.Proxy.Clients)
 
 		if config.Frontend != nil && config.Frontend.Enabled {
 			frontendBaseHandler, err := frontend.NewFrontend(config.Frontend)
@@ -145,9 +145,9 @@ func startDugtrio(config *types.Config) {
 	startHTTPServer(config.Server, router)
 }
 
-// requireTokensGuard wraps h to return 401 when require_tokens is enabled,
+// requireAPIKeysGuard wraps h to return 401 when require_api_keys is enabled,
 // blocking legacy direct-access routes during Phase 3 migration.
-func requireTokensGuard(required bool, h http.Handler) http.Handler {
+func requireAPIKeysGuard(required bool, h http.Handler) http.Handler {
 	if !required {
 		return h
 	}

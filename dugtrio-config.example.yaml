@@ -53,22 +53,22 @@ proxy:
     require: false
     password: ""
 
-  # Per-client token routing (optional).
-  # When set, clients access the proxy via /<token>/eth/v1/... instead of /eth/v1/...
-  # Each token maps to a billing_code used in metrics (token is never logged).
+  # Per-client API key routing (optional).
+  # When set, clients access the proxy via /<api_key>/eth/v1/... instead of /eth/v1/...
+  # Each api_key maps to a billing_code used in metrics (the key itself is never logged).
   #
-  # Set require_tokens: true to reject unauthenticated requests entirely.
-  # Set require_tokens: false (default) to keep existing /eth/v1/... routes working
-  # alongside the new /<token>/... routes during migration.
-  require_tokens: false
+  # Set require_api_keys: true to reject unauthenticated requests entirely.
+  # Set require_api_keys: false (default) to keep existing /eth/v1/... routes working
+  # alongside the new /<api_key>/... routes during migration.
+  require_api_keys: false
   clients:
-    - token: "abc123def456"
+    - api_key: "abc123def456"
       name: "Acme Corp"
       billing_code: "ACM-ETH-01"
-    - token: "xyz789uvw012"
+    - api_key: "xyz789uvw012"
       name: "Globex Inc"
       billing_code: "GLB-ETH-01"
-    - token: "qrs345tuv678"
+    - api_key: "qrs345tuv678"
       name: "Initech"
       billing_code: "INT-ETH-02"
 
