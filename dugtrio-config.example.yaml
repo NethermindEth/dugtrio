@@ -53,6 +53,25 @@ proxy:
     require: false
     password: ""
 
+  # Per-client token routing (optional).
+  # When set, clients access the proxy via /<token>/eth/v1/... instead of /eth/v1/...
+  # Each token maps to a billing_code used in metrics (token is never logged).
+  #
+  # Set require_tokens: true to reject unauthenticated requests entirely.
+  # Set require_tokens: false (default) to keep existing /eth/v1/... routes working
+  # alongside the new /<token>/... routes during migration.
+  require_tokens: false
+  clients:
+    - token: "abc123def456"
+      name: "Acme Corp"
+      billing_code: "ACM-ETH-01"
+    - token: "xyz789uvw012"
+      name: "Globex Inc"
+      billing_code: "GLB-ETH-01"
+    - token: "qrs345tuv678"
+      name: "Initech"
+      billing_code: "INT-ETH-02"
+
   # how often to check for session imbalances (0 = disabled)
   rebalanceInterval: 10s
 
