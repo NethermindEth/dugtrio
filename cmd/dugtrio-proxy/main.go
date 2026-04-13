@@ -106,9 +106,9 @@ func startDugtrio(config *types.Config) {
 	if hasClients {
 		/* API key router: registered after specific prefixes so they take priority.
 		   When the frontend is also active, exact page routes are registered first,
-		   then the API key router catches everything else and falls back to the static
+		   then the router catches everything else and falls back to the static
 		   file handler so /static/, /webfonts/, favicon etc. still resolve. */
-		tokenRouter := proxy.NewAPIKeyRouter(beaconProxy, config.Proxy.Clients)
+		apiKeyRouter := proxy.NewAPIKeyRouter(beaconProxy, config.Proxy.Clients)
 
 		if config.Frontend != nil && config.Frontend.Enabled {
 			frontendBaseHandler, err := frontend.NewFrontend(config.Frontend)
@@ -123,12 +123,12 @@ func startDugtrio(config *types.Config) {
 			router.HandleFunc("/health", frontendHandler.Health).Methods("GET")
 			router.HandleFunc("/sessions", frontendHandler.Sessions).Methods("GET")
 
-			router.PathPrefix("/").Handler(tokenRouter.WithFallback(frontendBaseHandler))
+			router.PathPrefix("/").Handler(apiKeyRouter.WithFallback(frontendBaseHandler))
 		} else {
-			router.PathPrefix("/").Handler(tokenRouter)
+			router.PathPrefix("/").Handler(apiKeyRouter)
 		}
 	} else if config.Frontend != nil && config.Frontend.Enabled {
-		/* No token routing — register frontend as the plain catch-all. */
+		/* No API key routing — register frontend as the plain catch-all. */
 		frontendBaseHandler, err := frontend.NewFrontend(config.Frontend)
 		if err != nil {
 			logrus.Fatalf("error initializing frontend: %v", err)

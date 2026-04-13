@@ -12,7 +12,7 @@ import (
 
 func testClients() []*types.ClientConfig {
 	return []*types.ClientConfig{
-		{APIKey: "mytoken123", Name: "Acme Corp", BillingCode: "ACM-ETH-01"},
+		{APIKey: "myapikey123", Name: "Acme Corp", BillingCode: "ACM-ETH-01"},
 	}
 }
 
@@ -57,7 +57,7 @@ func TestAPIKeyRouter_ValidKey_StripsPrefix(t *testing.T) {
 	})
 	tr := NewAPIKeyRouter(backend, testClients())
 
-	req := httptest.NewRequest("GET", "/mytoken123/eth/v1/node/version", http.NoBody)
+	req := httptest.NewRequest("GET", "/myapikey123/eth/v1/node/version", http.NoBody)
 	rec := httptest.NewRecorder()
 	tr.ServeHTTP(rec, req)
 
@@ -75,7 +75,7 @@ func TestAPIKeyRouter_ValidKey_SetsBillingCodeOnContext(t *testing.T) {
 	})
 	tr := NewAPIKeyRouter(backend, testClients())
 
-	req := httptest.NewRequest("GET", "/mytoken123/eth/v1/node/version", http.NoBody)
+	req := httptest.NewRequest("GET", "/myapikey123/eth/v1/node/version", http.NoBody)
 	rec := httptest.NewRecorder()
 	tr.ServeHTTP(rec, req)
 
